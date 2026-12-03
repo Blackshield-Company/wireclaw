@@ -1,11 +1,23 @@
 #!/bin/bash
 set -e
 
+# Run from anywhere: the binary defaults to this checkout's release build, and
+# the capture database goes to a throwaway data dir (override with WIRECLAW_BIN /
+# WIRECLAW_DATA_DIR).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WIRECLAW_BIN="${WIRECLAW_BIN:-$SCRIPT_DIR/target/release/wireclaw}"
+if [ -z "${WIRECLAW_DATA_DIR:-}" ]; then
+    WIRECLAW_DATA_DIR="$(mktemp -d)"
+    trap 'rm -rf "$WIRECLAW_DATA_DIR"' EXIT
+fi
+export WIRECLAW_DATA_DIR
+LOG_FILE="${TMPDIR:-/tmp}/wireclaw_https.log"
+
 # Clean up
-rm -f /home/synth/.local/share/wireclaw/sessions/https_test.db /tmp/wireclaw_https.log
+rm -f "$WIRECLAW_DATA_DIR/sessions/https_test.db" "$LOG_FILE"
 
 # Start proxy in background, capture PID
-/home/synth/projects/active/wireclaw/target/release/wireclaw capture --session https_test --verbose --addr 127.0.0.1:9090 > /tmp/wireclaw_https.log 2>&1 &
+"$WIRECLAW_BIN" capture --session https_test --verbose --addr 127.0.0.1:9090 > "$LOG_FILE" 2>&1 &
 PROXY_PID=$!
 echo "Proxy PID: $PROXY_PID"
 
@@ -15,7 +27,7 @@ sleep 2
 # Check it's running
 if ! kill -0 $PROXY_PID 2>/dev/null; then
     echo "Proxy died immediately"
-    cat /tmp/wireclaw_https.log
+    cat "$LOG_FILE"
     exit 1
 fi
 
@@ -31,8 +43,8 @@ wait $PROXY_PID 2>/dev/null || true
 
 # Show logs
 echo "=== Proxy logs ==="
-cat /tmp/wireclaw_https.log
+cat "$LOG_FILE"
 
 # Show DB contents
 echo "=== DB contents ==="
-/home/synth/projects/active/wireclaw/target/release/wireclaw list --session https_test --limit 5
+"$WIRECLAW_BIN" list --session https_test --limit 5
