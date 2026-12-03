@@ -1,6 +1,6 @@
 [package]
 name = "wireclaw"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2024"
 description = "Local HTTP proxy that captures, stores, replays, and inspects API traffic — terminal-native and zero-config"
 license = "Apache-2.0"
