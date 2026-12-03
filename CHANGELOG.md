@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- Dashboard: removed the allow-any-origin CORS layer. Any website open in the browser
+  could read `/api/exchanges` (captured `Authorization` headers, cookies, bodies) and open
+  the `/ws` live feed. The dashboard now refuses requests whose `Origin` doesn't match its
+  own address, and requests with a non-local `Host` (DNS rebinding).
+
+### Fixed
+- Proxy: a plain-HTTP request addressed to the proxy itself (for example `GET /` with
+  `Host: 127.0.0.1:8080`) was forwarded back to the proxy in an endless loop, opening
+  thousands of connections in seconds. It now gets `508 Loop Detected`.
+
 ## [1.1.0] - 2026-10-12
 
 First release with prebuilt binaries.

@@ -30,6 +30,8 @@ wireclaw is a **local debugging proxy** that deliberately intercepts traffic. Ke
   headers, cookies and tokens. Treat them like credentials and scrub them before sharing.
 - **Bind to localhost.** The proxy and dashboard listen on `127.0.0.1` by default and have
   no authentication. Do not expose them on a public interface.
+  The dashboard refuses cross-origin requests and non-local `Host` names, so other websites
+  open in your browser can't read captured traffic.
 - **Upstream TLS is verified** against the OS trust store (plus `WIRECLAW_UPSTREAM_CA` if
   set). wireclaw has no option to disable upstream certificate verification.
 - **Lua hooks run with your user's privileges.** Only run scripts you trust.

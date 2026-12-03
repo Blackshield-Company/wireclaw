@@ -68,7 +68,7 @@ impl ProxyServer {
 
             tokio::spawn(async move {
                 if let Err(e) =
-                    handle_connection(stream, tx, session, cert_mgr, intercept_rules).await
+                    handle_connection(stream, tx, session, cert_mgr, intercept_rules, bound).await
                 {
                     eprintln!("[wireclaw] proxy connection error: {e}");
                 }
@@ -86,6 +86,7 @@ async fn handle_connection(
     session: String,
     cert_mgr: Arc<CertManager>,
     intercept_rules: Option<Vec<crate::intercept::InterceptRule>>,
+    self_addr: SocketAddr,
 ) -> Result<()> {
     // Peek at the first bytes to detect CONNECT
     let mut peek_buf = [0u8; 8];
@@ -95,7 +96,7 @@ async fn handle_connection(
     if starts_with_connect {
         handle_connect_tunnel(client_stream, tx, session, cert_mgr, intercept_rules).await
     } else {
-        handle_http_proxy(client_stream, tx, session, intercept_rules).await
+        handle_http_proxy(client_stream, tx, session, intercept_rules, self_addr).await
     }
 }
 
@@ -105,13 +106,14 @@ async fn handle_http_proxy(
     tx: mpsc::Sender<Exchange>,
     session: String,
     intercept_rules: Option<Vec<crate::intercept::InterceptRule>>,
+    self_addr: SocketAddr,
 ) -> Result<()> {
     let io = hyper_util::rt::TokioIo::new(stream);
     let svc = service_fn(move |req| {
         let tx = tx.clone();
         let session = session.clone();
         let rules = intercept_rules.clone();
-        async move { handle_request(req, tx, session, rules).await }
+        async move { handle_request(req, tx, session, rules, self_addr).await }
     });
 
     http1::Builder::new()
@@ -638,7 +640,23 @@ async fn handle_request(
     tx: mpsc::Sender<Exchange>,
     session: String,
     intercept_rules: Option<Vec<crate::intercept::InterceptRule>>,
+    self_addr: SocketAddr,
 ) -> Result<Response<BoxBody>, Infallible> {
+    // A request addressed to the proxy itself (e.g. `GET /` with
+    // `Host: 127.0.0.1:8080`, which any web page can send) would be forwarded
+    // back to this listener forever, opening connections until the process
+    // runs out of memory or file descriptors.
+    if request_loops_to_self(&req, self_addr) {
+        let body = Full::new(Bytes::from(
+            "wireclaw proxy error: request loops back to the proxy itself\n",
+        ))
+        .map_err(|never| match never {})
+        .boxed();
+        return Ok(Response::builder()
+            .status(508)
+            .body(body)
+            .expect("BoxBody should always construct successfully"));
+    }
     match proxy_request(req, tx, session, intercept_rules).await {
         Ok(resp) => Ok(resp),
         Err(e) => {
@@ -959,6 +977,53 @@ fn build_target_uri(uri: &Uri, headers: &std::collections::HashMap<String, Strin
         .map_err(|e| anyhow::anyhow!("invalid target URI: {e}"))
 }
 
+/// True if a plain-HTTP proxy request would be forwarded to this proxy.
+fn request_loops_to_self<B>(req: &Request<B>, self_addr: SocketAddr) -> bool {
+    let mut headers = std::collections::HashMap::new();
+    if let Some(h) = req
+        .headers()
+        .get(hyper::header::HOST)
+        .and_then(|v| v.to_str().ok())
+    {
+        headers.insert("host".to_string(), h.to_string());
+    }
+    build_target_uri(req.uri(), &headers)
+        .map(|target| targets_self(&target, self_addr))
+        .unwrap_or(false)
+}
+
+/// True if `target` points at the proxy's own listening socket.
+fn targets_self(target: &Uri, self_addr: SocketAddr) -> bool {
+    let default_port = if target.scheme_str() == Some("https") {
+        443
+    } else {
+        80
+    };
+    if target.port_u16().unwrap_or(default_port) != self_addr.port() {
+        return false;
+    }
+    let host = target
+        .host()
+        .unwrap_or("")
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let listen_ip = self_addr.ip();
+    let local_listener = listen_ip.is_loopback() || listen_ip.is_unspecified();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return local_listener;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => {
+            ip == listen_ip
+                || (ip.is_loopback() && local_listener)
+                || (listen_ip.is_unspecified() && ip.is_unspecified())
+        }
+        Err(_) => false,
+    }
+}
+
 pub fn parse_addr(addr: &str) -> Result<SocketAddr> {
     addr.parse::<SocketAddr>()
         .map_err(|_| anyhow::anyhow!("invalid address: {addr}"))
@@ -980,6 +1045,20 @@ mod tests {
     #[test]
     fn test_parse_addr_invalid() {
         assert!(parse_addr("not-an-address").is_err());
+    }
+
+    #[test]
+    fn test_targets_self_detects_loops() {
+        let me: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let t = |s: &str| s.parse::<Uri>().unwrap();
+        assert!(targets_self(&t("http://127.0.0.1:8080/"), me));
+        assert!(targets_self(&t("http://localhost:8080/x"), me));
+        assert!(targets_self(&t("http://[::1]:8080/"), me));
+        assert!(!targets_self(&t("http://127.0.0.1:9000/"), me));
+        assert!(!targets_self(&t("http://example.com:8080/"), me));
+        assert!(!targets_self(&t("http://127.0.0.1/"), me));
+        let any: SocketAddr = "0.0.0.0:80".parse().unwrap();
+        assert!(targets_self(&t("http://127.0.0.1/"), any));
     }
 
     #[test]

@@ -6,9 +6,10 @@
 use anyhow::Result;
 use axum::{
     Router,
-    extract::{Path, State, WebSocketUpgrade, ws::WebSocket},
-    http::StatusCode,
-    response::{Html, IntoResponse, Json},
+    extract::{Path, Request, State, WebSocketUpgrade, ws::WebSocket},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Json, Response},
     routing::get,
 };
 use serde::Serialize;
@@ -17,7 +18,6 @@ use sqlx::SqlitePool;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use tokio::time::{Duration, interval};
-use tower_http::cors::CorsLayer;
 
 use crate::db;
 use crate::models::Exchange;
@@ -64,13 +64,84 @@ impl DashboardServer {
             .route("/api/performance", get(api_performance))
             .route("/api/openapi", get(api_openapi))
             .route("/ws", get(ws_handler))
-            .layer(CorsLayer::permissive())
+            // No CORS layer: the page and its API are same-origin. The guard
+            // below also stops other sites (cross-origin fetch, WebSocket,
+            // DNS rebinding) from reading captured traffic.
+            .layer(middleware::from_fn(local_origin_guard))
             .with_state(self.state.clone());
 
         let listener = tokio::net::TcpListener::bind(addr).await?;
         eprintln!("[wireclaw] dashboard running at http://{addr}");
         axum::serve(listener, app).await?;
         Ok(())
+    }
+}
+
+/// Reject requests that don't come from the dashboard's own page.
+///
+/// Captured traffic holds tokens and cookies, and the dashboard has no login,
+/// so: the Host must be localhost or an IP literal (blocks DNS rebinding), and
+/// any Origin header must match the Host (blocks other websites, including
+/// cross-site WebSocket connections, which CORS doesn't cover).
+async fn local_origin_guard(req: Request, next: Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| req.uri().authority().map(|a| a.to_string()));
+    let origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok());
+    if request_allowed(host.as_deref(), origin) {
+        next.run(req).await
+    } else {
+        (
+            StatusCode::FORBIDDEN,
+            "wireclaw dashboard: cross-origin or non-local request refused\n",
+        )
+            .into_response()
+    }
+}
+
+/// Host part of an authority (`host`, `host:port`, `[v6]:port`), lowercased.
+fn authority_host(authority: &str) -> String {
+    let a = authority.trim();
+    let host = if let Some(rest) = a.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        a.rsplit_once(':')
+            .filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
+            .map(|(h, _)| h)
+            .unwrap_or(a)
+    };
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn is_local_host(authority: &str) -> bool {
+    let host = authority_host(authority);
+    host == "localhost" || host.ends_with(".localhost") || host.parse::<std::net::IpAddr>().is_ok()
+}
+
+fn request_allowed(host: Option<&str>, origin: Option<&str>) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    if !is_local_host(host) {
+        return false;
+    }
+    match origin {
+        None => true,
+        Some(origin) => {
+            let authority = origin
+                .strip_prefix("http://")
+                .or_else(|| origin.strip_prefix("https://"));
+            match authority {
+                Some(a) => a.trim_end_matches('/').eq_ignore_ascii_case(host.trim()),
+                None => false, // "null" or anything else
+            }
+        }
     }
 }
 
@@ -568,4 +639,47 @@ pub fn broadcast_exchange(tx: &broadcast::Sender<DashboardEvent>, exchange: &Exc
 pub async fn run_dashboard(pool: SqlitePool, session: String, addr: &str) -> Result<()> {
     let server = DashboardServer::new(pool, session);
     server.run(addr).await
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::request_allowed;
+
+    #[test]
+    fn same_origin_and_direct_requests_are_allowed() {
+        assert!(request_allowed(Some("127.0.0.1:8746"), None));
+        assert!(request_allowed(Some("localhost:8746"), None));
+        assert!(request_allowed(Some("[::1]:8746"), None));
+        assert!(request_allowed(
+            Some("127.0.0.1:8746"),
+            Some("http://127.0.0.1:8746")
+        ));
+        assert!(request_allowed(
+            Some("localhost:8746"),
+            Some("http://localhost:8746")
+        ));
+    }
+
+    #[test]
+    fn other_origins_are_refused() {
+        assert!(!request_allowed(
+            Some("127.0.0.1:8746"),
+            Some("https://evil.example")
+        ));
+        assert!(!request_allowed(
+            Some("127.0.0.1:8746"),
+            Some("http://127.0.0.1:9999")
+        ));
+        assert!(!request_allowed(Some("127.0.0.1:8746"), Some("null")));
+    }
+
+    #[test]
+    fn rebinding_hostnames_are_refused() {
+        assert!(!request_allowed(Some("attacker.example:8746"), None));
+        assert!(!request_allowed(
+            Some("attacker.example:8746"),
+            Some("http://attacker.example:8746")
+        ));
+        assert!(!request_allowed(None, None));
+    }
 }
