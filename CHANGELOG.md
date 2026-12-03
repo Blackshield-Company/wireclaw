@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-03
+
 ### Security
 - Dashboard: removed the allow-any-origin CORS layer. Any website open in the browser
   could read `/api/exchanges` (captured `Authorization` headers, cookies, bodies) and open
@@ -16,6 +18,7 @@ All notable changes to this project are documented here. The format is based on
 - Proxy: a plain-HTTP request addressed to the proxy itself (for example `GET /` with
   `Host: 127.0.0.1:8080`) was forwarded back to the proxy in an endless loop, opening
   thousands of connections in seconds. It now gets `508 Loop Detected`.
+- Bumped rustls-webpki and url for RUSTSEC-2026-0382 and RUSTSEC-2026-0592.
 
 ## [1.1.0] - 2026-10-12
 
@@ -66,6 +69,7 @@ and HAR/Postman/curl/raw export.
 ### Added
 - Docker image, CI/CD, README refresh.
 
+[1.1.1]: https://github.com/Blackshield-Company/wireclaw/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Blackshield-Company/wireclaw/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Blackshield-Company/wireclaw/compare/v0.3.0...v1.0.0
 [0.3.0]: https://github.com/Blackshield-Company/wireclaw/compare/v0.2.0...v0.3.0
