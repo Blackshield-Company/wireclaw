@@ -94,7 +94,7 @@ impl ChainEngine {
     pub async fn replay_chain(
         &self,
         steps: &[ChainStep],
-        _dry_run: bool,
+        dry_run: bool,
     ) -> Result<HashMap<String, String>> {
         let mut vars: HashMap<String, String> = HashMap::new();
         let replay = ReplayEngine::new(self.pool.clone());
@@ -114,6 +114,14 @@ impl ChainEngine {
 
             // Substitute variables
             substitute_vars(&mut exchange.request, &vars);
+
+            if dry_run {
+                eprintln!(
+                    "[dry-run] {} {}",
+                    exchange.request.method, exchange.request.url
+                );
+                continue;
+            }
 
             // Replay
             let response = replay.replay_exchange_for_chain(&exchange).await?;

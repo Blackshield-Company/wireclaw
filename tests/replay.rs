@@ -58,6 +58,30 @@ async fn replay_dry_run_sends_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn replay_chain_dry_run_sends_nothing() {
+    let (upstream, seen) = start_http_upstream().await;
+    let env = Env::new();
+    let list = {
+        let proxy = env.capture("chain-dry");
+        http_via_proxy(proxy.addr, "DELETE", upstream, "/danger", None).await;
+        env.wait_list("chain-dry", |t| t.contains("DELETE /danger"))
+    };
+    let id = request_id(&list, "DELETE /danger");
+    let chain = format!("{id}:");
+    let out = env.run(&[
+        "replay",
+        "--session",
+        "chain-dry",
+        "--chain",
+        &chain,
+        "--dry-run",
+    ]);
+
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("[dry-run] DELETE"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn replay_filtered_only_matching_requests() {
     let (upstream, seen) = start_http_upstream().await;
     let env = Env::new();
