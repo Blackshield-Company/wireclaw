@@ -191,15 +191,22 @@ pub fn compare_exchanges(a: &Exchange, b: &Exchange) -> DiffResult {
         (None, None) => {}
     }
 
+    let other_diffs = differences
+        .iter()
+        .filter(|item| {
+            !matches!(
+                item.field.as_str(),
+                "request.headers" | "response.headers" | "request.body" | "response.body"
+            )
+        })
+        .count();
+
     DiffResult {
         request_id_a: a.request.id.clone(),
         request_id_b: b.request.id.clone(),
         differences,
         summary: DiffSummary {
-            total_differences: header_diffs
-                + body_diffs
-                + if status_diff { 1 } else { 0 }
-                + if latency_diff { 1 } else { 0 },
+            total_differences: header_diffs + body_diffs + other_diffs,
             header_differences: header_diffs,
             body_differences: body_diffs,
             status_different: status_diff,
@@ -461,4 +468,38 @@ fn format_diff_item(item: &DiffItem, depth: usize) -> String {
     }
 
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exchange(id: &str) -> Exchange {
+        Exchange {
+            request: crate::models::CapturedRequest {
+                id: id.to_string(),
+                method: "GET".to_string(),
+                url: "https://example.com/health".to_string(),
+                path: "/health".to_string(),
+                host: "example.com".to_string(),
+                headers: HashMap::new(),
+                body: None,
+                timestamp: chrono::DateTime::from_timestamp(0, 0).unwrap(),
+                session: "test".to_string(),
+            },
+            response: None,
+        }
+    }
+
+    #[test]
+    fn test_method_only_diff_is_counted() {
+        let a = exchange("a");
+        let mut b = exchange("b");
+        b.request.method = "POST".to_string();
+
+        let result = compare_exchanges(&a, &b);
+        assert_eq!(result.differences.len(), 1);
+        assert_eq!(result.summary.total_differences, 1);
+        assert!(!format_diff_terminal(&result).contains("No differences found"));
+    }
 }
