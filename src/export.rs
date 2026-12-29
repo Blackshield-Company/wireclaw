@@ -154,19 +154,23 @@ impl Exporter {
         let mut lines = Vec::new();
         for ex in exchanges {
             let req = &ex.request;
-            let mut cmd = format!("curl -X {} '{}'", req.method, req.url);
+            let mut cmd = format!(
+                "curl -X {} {}",
+                shell_quote(&req.method),
+                shell_quote(&req.url)
+            );
 
             for (k, v) in &req.headers {
                 let lower = k.to_lowercase();
                 if lower == "host" || lower == "content-length" {
                     continue;
                 }
-                cmd.push_str(&format!(" -H '{}: {}'", k, v.replace('"', "\\\"")));
+                cmd.push_str(&format!(" -H {}", shell_quote(&format!("{k}: {v}"))));
             }
 
             if let Some(ref body) = req.body {
                 let body_str = String::from_utf8_lossy(body);
-                cmd.push_str(&format!(" -d '{}'", body_str.replace('"', "\\\"")));
+                cmd.push_str(&format!(" -d {}", shell_quote(&body_str)));
             }
 
             lines.push(cmd);
@@ -275,6 +279,10 @@ impl Exporter {
     }
 }
 
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 fn guess_mime_type(headers: &HashMap<String, String>) -> &str {
     headers
         .get("content-type")
@@ -363,6 +371,37 @@ mod tests {
                 latency_ms: 42,
             }),
         }
+    }
+
+    #[test]
+    fn test_shell_quote() {
+        assert_eq!(shell_quote(""), "''");
+        assert_eq!(shell_quote("plain"), "'plain'");
+        assert_eq!(shell_quote("O'Reilly"), "'O'\\''Reilly'");
+        assert_eq!(shell_quote(r#"{"x":1}"#), r#"'{"x":1}'"#);
+    }
+
+    #[tokio::test]
+    async fn test_curl_export_preserves_json_and_apostrophes() {
+        let mut exchange = make_exchange(
+            "POST",
+            "https://api.example.com/it's",
+            "api.example.com",
+            "/it's",
+            200,
+        );
+        exchange
+            .request
+            .headers
+            .insert("x-note".to_string(), "O'Reilly \"JSON\"".to_string());
+        exchange.request.body = Some(br#"{"name":"O'Reilly"}"#.to_vec());
+
+        let output = Exporter::new_fake().await.to_curl(&[exchange]).unwrap();
+
+        assert_eq!(
+            output,
+            r#"curl -X 'POST' 'https://api.example.com/it'\''s' -H 'x-note: O'\''Reilly "JSON"' -d '{"name":"O'\''Reilly"}'"#
+        );
     }
 
     #[test]
