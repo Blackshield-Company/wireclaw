@@ -3,6 +3,7 @@
 
 mod support;
 use support::*;
+use tokio::io::AsyncWriteExt;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn captures_http_get_and_post_through_proxy() {
@@ -75,6 +76,26 @@ async fn unreachable_upstream_yields_502_not_a_crash() {
     let (upstream, _) = start_http_upstream().await;
     let r = http_via_proxy(proxy.addr, "GET", upstream, "/alive", None).await;
     assert_eq!(r.status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unspecified_destination_cannot_loop_to_proxy() {
+    let env = Env::new();
+    let proxy = env.capture("loop");
+    let mut stream = tokio::net::TcpStream::connect(proxy.addr).await.unwrap();
+    let authority = format!("0.0.0.0:{}", proxy.addr.port());
+    let request = format!(
+        "GET http://{authority}/ HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        read_response(&mut stream),
+    )
+    .await
+    .expect("self-loop request timed out");
+    assert_eq!(response.status, 508, "{response:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

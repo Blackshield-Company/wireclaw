@@ -1015,11 +1015,7 @@ fn targets_self(target: &Uri, self_addr: SocketAddr) -> bool {
         return local_listener;
     }
     match host.parse::<std::net::IpAddr>() {
-        Ok(ip) => {
-            ip == listen_ip
-                || (ip.is_loopback() && local_listener)
-                || (listen_ip.is_unspecified() && ip.is_unspecified())
-        }
+        Ok(ip) => ip == listen_ip || ((ip.is_loopback() || ip.is_unspecified()) && local_listener),
         Err(_) => false,
     }
 }
@@ -1054,6 +1050,8 @@ mod tests {
         assert!(targets_self(&t("http://127.0.0.1:8080/"), me));
         assert!(targets_self(&t("http://localhost:8080/x"), me));
         assert!(targets_self(&t("http://[::1]:8080/"), me));
+        assert!(targets_self(&t("http://0.0.0.0:8080/"), me));
+        assert!(targets_self(&t("http://[::]:8080/"), me));
         assert!(!targets_self(&t("http://127.0.0.1:9000/"), me));
         assert!(!targets_self(&t("http://example.com:8080/"), me));
         assert!(!targets_self(&t("http://127.0.0.1/"), me));
