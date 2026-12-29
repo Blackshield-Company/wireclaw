@@ -89,3 +89,87 @@ fn shellexpand(path: &str) -> String {
     }
     path.to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_uses_default_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.toml");
+
+        let config = load_config(path.to_str().unwrap()).unwrap();
+
+        assert_eq!(config.listen_addr, "127.0.0.1:8080");
+        assert_eq!(config.session.default_name, "default");
+        assert!(config.session.auto_create);
+        assert_eq!(config.proxy.timeout_secs, 30);
+        assert_eq!(config.proxy.max_body_size, 10 * 1024 * 1024);
+        assert!(config.proxy.capture_headers);
+        assert!(config.proxy.capture_bodies);
+        assert_eq!(config.replay.delay_ms, 0);
+        assert!(config.replay.follow_redirects);
+        assert_eq!(config.replay.max_redirects, 10);
+    }
+
+    #[test]
+    fn loads_all_values_from_complete_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+listen_addr = "0.0.0.0:9000"
+data_dir = "test-data"
+
+[session]
+auto_create = false
+default_name = "integration"
+
+[proxy]
+listen_addr = "127.0.0.1:9001"
+timeout_secs = 7
+max_body_size = 4096
+capture_headers = false
+capture_bodies = false
+
+[replay]
+delay_ms = 125
+follow_redirects = false
+max_redirects = 3
+"#,
+        )
+        .unwrap();
+
+        let config = load_config(path.to_str().unwrap()).unwrap();
+
+        assert_eq!(config.listen_addr, "0.0.0.0:9000");
+        assert_eq!(config.data_dir, PathBuf::from("test-data"));
+        assert!(!config.session.auto_create);
+        assert_eq!(config.session.default_name, "integration");
+        assert_eq!(config.proxy.listen_addr, "127.0.0.1:9001");
+        assert_eq!(config.proxy.timeout_secs, 7);
+        assert_eq!(config.proxy.max_body_size, 4096);
+        assert!(!config.proxy.capture_headers);
+        assert!(!config.proxy.capture_bodies);
+        assert_eq!(config.replay.delay_ms, 125);
+        assert!(!config.replay.follow_redirects);
+        assert_eq!(config.replay.max_redirects, 3);
+    }
+
+    #[test]
+    fn incomplete_toml_reports_the_missing_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("incomplete.toml");
+        std::fs::write(
+            &path,
+            "listen_addr = \"127.0.0.1:9000\"\ndata_dir = \"test-data\"\n",
+        )
+        .unwrap();
+
+        let error = load_config(path.to_str().unwrap()).unwrap_err();
+
+        assert!(error.to_string().contains("missing field `session`"));
+    }
+}
