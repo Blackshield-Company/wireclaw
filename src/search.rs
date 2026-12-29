@@ -33,10 +33,8 @@ impl SearchEngine {
                 )
             }
             "body" => filter.body_contains = Some(query.to_string()),
-            _ => {
-                // Default: search across path, host, and body
-                filter.path_pattern = Some(query.to_string());
-            }
+            "all" => filter.all = Some(query.to_string()),
+            _ => filter.path_pattern = Some(query.to_string()),
         }
 
         db::search_exchanges(&self.pool, &filter).await
@@ -220,6 +218,91 @@ mod tests {
 
         assert_eq!(results.len(), 2);
         assert_eq!(ids, HashSet::from(["request-match", "response-match"]));
+    }
+
+    #[tokio::test]
+    async fn all_search_matches_path_host_and_either_body() {
+        let (pool, _dir) = setup().await;
+        add_session(&pool, "main").await;
+        for req in [
+            request(
+                "path-match",
+                "GET",
+                "/needle-path",
+                "path.test",
+                None,
+                "main",
+                1,
+            ),
+            request(
+                "host-match",
+                "GET",
+                "/host",
+                "needle.example.test",
+                None,
+                "main",
+                2,
+            ),
+            request(
+                "request-body-match",
+                "POST",
+                "/request-body",
+                "request.test",
+                Some(b"needle in request"),
+                "main",
+                3,
+            ),
+            request(
+                "response-body-match",
+                "POST",
+                "/response-body",
+                "response.test",
+                None,
+                "main",
+                4,
+            ),
+            request(
+                "unrelated",
+                "GET",
+                "/unrelated",
+                "unrelated.test",
+                Some(b"unrelated request"),
+                "main",
+                5,
+            ),
+        ] {
+            db::store_request(&pool, &req).await.unwrap();
+        }
+        db::store_response(
+            &pool,
+            &response("response-body-match", 200, Some(b"needle in response")),
+        )
+        .await
+        .unwrap();
+        let engine = SearchEngine::new(pool);
+
+        let results = engine.search("needle", "AlL", "main").await.unwrap();
+        let ids: HashSet<_> = results
+            .iter()
+            .map(|exchange| exchange.request.id.as_str())
+            .collect();
+
+        assert_eq!(results.len(), 4);
+        assert_eq!(
+            ids,
+            HashSet::from([
+                "path-match",
+                "host-match",
+                "request-body-match",
+                "response-body-match"
+            ])
+        );
+
+        for field in ["path", "unknown"] {
+            let results = engine.search("needle", field, "main").await.unwrap();
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].request.id, "path-match");
+        }
     }
 
     #[tokio::test]

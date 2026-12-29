@@ -57,6 +57,7 @@ pub struct Filter {
     pub host: Option<String>,
     pub header_match: Option<(String, String)>,
     pub body_contains: Option<String>,
+    pub all: Option<String>,
     pub since: Option<DateTime<Utc>>,
     pub until: Option<DateTime<Utc>>,
 }

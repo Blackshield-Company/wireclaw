@@ -179,6 +179,12 @@ pub async fn search_exchanges(pool: &SqlitePool, filter: &Filter) -> Result<Vec<
         params.push(format!("%{}%", body_contains));
         params.push(format!("%{}%", body_contains));
     }
+    if let Some(ref all) = filter.all {
+        conditions
+            .push("(r.path LIKE ? OR r.host LIKE ? OR r.body LIKE ? OR s.body LIKE ?)".to_string());
+        let pattern = format!("%{}%", all);
+        params.extend([pattern.clone(), pattern.clone(), pattern.clone(), pattern]);
+    }
 
     let where_clause = conditions.join(" AND ");
     let sql = format!(
