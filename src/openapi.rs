@@ -110,6 +110,13 @@ pub async fn generate_from_session(pool: &SqlitePool, session: &str) -> Result<O
     Ok(generate_from_exchanges(&exchanges, session))
 }
 
+fn server_url(scheme: &str, authority: &str) -> String {
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    format!("{scheme}://{host}")
+}
+
 /// Generate an OpenAPI spec from a list of exchanges.
 pub fn generate_from_exchanges(exchanges: &[Exchange], session: &str) -> OpenApiSpec {
     let mut paths: HashMap<String, OpenApiPathItem> = HashMap::new();
@@ -123,10 +130,10 @@ pub fn generate_from_exchanges(exchanges: &[Exchange], session: &str) -> OpenApi
             .parse::<hyper::Uri>()
             .ok()
             .and_then(|uri| match (uri.scheme_str(), uri.authority()) {
-                (Some(scheme), Some(authority)) => Some(format!("{scheme}://{authority}")),
+                (Some(scheme), Some(authority)) => Some(server_url(scheme, authority.as_str())),
                 _ => None,
             })
-            .unwrap_or_else(|| format!("https://{}", exchange.request.host));
+            .unwrap_or_else(|| server_url("https", &exchange.request.host));
         server_urls.insert(server_url);
 
         let path = exchange.request.path.clone();
@@ -541,5 +548,72 @@ mod tests {
                 "https://api.example.com".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn test_servers_strip_username_only_userinfo() {
+        let exchanges = vec![
+            exchange(
+                "one",
+                "http://alice@api.example.com/health",
+                "api.example.com",
+            ),
+            exchange("two", "http://api.example.com/health", "api.example.com"),
+        ];
+
+        let spec = generate_from_exchanges(&exchanges, "test");
+        let urls: Vec<_> = spec.servers.into_iter().map(|server| server.url).collect();
+        assert_eq!(urls, vec!["http://api.example.com".to_string()]);
+    }
+
+    #[test]
+    fn test_servers_strip_username_password_and_deduplicate() {
+        let exchanges = vec![
+            exchange(
+                "one",
+                "https://alice:secret@api.example.com:8443/health",
+                "api.example.com:8443",
+            ),
+            exchange(
+                "two",
+                "https://bob:other@api.example.com:8443/health",
+                "api.example.com:8443",
+            ),
+            exchange(
+                "three",
+                "https://api.example.com:8443/health",
+                "api.example.com:8443",
+            ),
+        ];
+
+        let spec = generate_from_exchanges(&exchanges, "test");
+        let urls: Vec<_> = spec.servers.into_iter().map(|server| server.url).collect();
+        assert_eq!(urls, vec!["https://api.example.com:8443".to_string()]);
+    }
+
+    #[test]
+    fn test_servers_strip_userinfo_from_ipv6_and_preserve_port() {
+        let exchanges = vec![exchange(
+            "one",
+            "http://alice:secret@[2001:db8::1]:8080/health",
+            "[2001:db8::1]:8080",
+        )];
+
+        let spec = generate_from_exchanges(&exchanges, "test");
+        let urls: Vec<_> = spec.servers.into_iter().map(|server| server.url).collect();
+        assert_eq!(urls, vec!["http://[2001:db8::1]:8080".to_string()]);
+    }
+
+    #[test]
+    fn test_server_host_fallback_strips_userinfo() {
+        let exchanges = vec![exchange(
+            "one",
+            "/health",
+            "alice:secret@fallback.example.com:9443",
+        )];
+
+        let spec = generate_from_exchanges(&exchanges, "test");
+        let urls: Vec<_> = spec.servers.into_iter().map(|server| server.url).collect();
+        assert_eq!(urls, vec!["https://fallback.example.com:9443".to_string()]);
     }
 }
