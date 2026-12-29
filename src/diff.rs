@@ -502,4 +502,171 @@ mod tests {
         assert_eq!(result.summary.total_differences, 1);
         assert!(!format_diff_terminal(&result).contains("No differences found"));
     }
+
+    fn response(
+        request_id: &str,
+        status: u16,
+        status_text: &str,
+        latency_ms: u64,
+    ) -> crate::models::CapturedResponse {
+        crate::models::CapturedResponse {
+            id: format!("response-{request_id}"),
+            request_id: request_id.to_string(),
+            status,
+            status_text: status_text.to_string(),
+            headers: HashMap::new(),
+            body: None,
+            timestamp: chrono::DateTime::from_timestamp(0, 0).unwrap(),
+            latency_ms,
+        }
+    }
+
+    #[test]
+    fn nested_json_changes_include_array_and_membership_differences() {
+        let mut a = exchange("a");
+        let mut b = exchange("b");
+        a.request.body =
+            Some(br#"{"user":{"name":"Ada","roles":["admin","user"]},"obsolete":true}"#.to_vec());
+        b.request.body =
+            Some(br#"{"user":{"name":"Grace","roles":["admin","editor"],"active":true}}"#.to_vec());
+
+        let result = compare_exchanges(&a, &b);
+
+        assert_eq!(result.differences.len(), 1);
+        assert_eq!(result.summary.total_differences, 4);
+        assert_eq!(result.summary.header_differences, 0);
+        assert_eq!(result.summary.body_differences, 4);
+        let body = &result.differences[0];
+        assert_eq!(body.field, "request.body");
+        let nested = body.nested.as_ref().unwrap();
+        assert_eq!(nested.len(), 4);
+
+        let name = nested
+            .iter()
+            .find(|item| item.field == "user.name")
+            .unwrap();
+        assert!(matches!(&name.kind, DiffKind::Changed));
+        assert_eq!(name.left.as_deref(), Some("Ada"));
+        assert_eq!(name.right.as_deref(), Some("Grace"));
+
+        let role = nested
+            .iter()
+            .find(|item| item.field == "user.roles[1]")
+            .unwrap();
+        assert!(matches!(&role.kind, DiffKind::Changed));
+        assert_eq!(role.left.as_deref(), Some("user"));
+        assert_eq!(role.right.as_deref(), Some("editor"));
+
+        let active = nested
+            .iter()
+            .find(|item| item.field == "user.active")
+            .unwrap();
+        assert!(matches!(&active.kind, DiffKind::Added));
+        assert_eq!(active.left, None);
+        assert_eq!(active.right.as_deref(), Some("true"));
+
+        let obsolete = nested.iter().find(|item| item.field == "obsolete").unwrap();
+        assert!(matches!(&obsolete.kind, DiffKind::Removed));
+        assert_eq!(obsolete.left.as_deref(), Some("true"));
+        assert_eq!(obsolete.right, None);
+
+        let output = format_diff_terminal(&result);
+        assert!(output.contains("Summary: 4 differences (0 headers, 4 body)"));
+        assert!(output.contains("user.name"));
+        assert!(output.contains("user.roles[1]"));
+        assert!(output.contains("user.active"));
+        assert!(output.contains("obsolete"));
+    }
+
+    #[test]
+    fn json_object_key_order_does_not_create_a_difference() {
+        let mut a = exchange("a");
+        let mut b = exchange("b");
+        a.request.body = Some(br#"{"first":1,"second":[2,3]}"#.to_vec());
+        b.request.body = Some(br#"{"second":[2,3],"first":1}"#.to_vec());
+
+        let result = compare_exchanges(&a, &b);
+
+        assert!(result.differences.is_empty());
+        assert_eq!(result.summary.total_differences, 0);
+        assert!(format_diff_terminal(&result).contains("No differences found"));
+    }
+
+    #[test]
+    fn header_diff_distinguishes_changed_removed_and_added_values() {
+        let mut a = exchange("a");
+        let mut b = exchange("b");
+        a.request
+            .headers
+            .insert("x-change".to_string(), "old".to_string());
+        a.request
+            .headers
+            .insert("x-remove".to_string(), "gone".to_string());
+        b.request
+            .headers
+            .insert("x-change".to_string(), "new".to_string());
+        b.request
+            .headers
+            .insert("x-add".to_string(), "here".to_string());
+
+        let result = compare_exchanges(&a, &b);
+
+        assert_eq!(result.differences.len(), 1);
+        assert_eq!(result.summary.total_differences, 3);
+        assert_eq!(result.summary.header_differences, 3);
+        assert_eq!(result.summary.body_differences, 0);
+        let nested = result.differences[0].nested.as_ref().unwrap();
+        assert_eq!(nested.len(), 3);
+
+        let changed = nested.iter().find(|item| item.field == "x-change").unwrap();
+        assert!(matches!(&changed.kind, DiffKind::Changed));
+        assert_eq!(changed.left.as_deref(), Some("old"));
+        assert_eq!(changed.right.as_deref(), Some("new"));
+
+        let removed = nested.iter().find(|item| item.field == "x-remove").unwrap();
+        assert!(matches!(&removed.kind, DiffKind::Removed));
+        assert_eq!(removed.left.as_deref(), Some("gone"));
+        assert_eq!(removed.right, None);
+
+        let added = nested.iter().find(|item| item.field == "x-add").unwrap();
+        assert!(matches!(&added.kind, DiffKind::Added));
+        assert_eq!(added.left, None);
+        assert_eq!(added.right.as_deref(), Some("here"));
+    }
+
+    #[test]
+    fn response_status_text_and_latency_are_all_reported() {
+        let mut a = exchange("a");
+        let mut b = exchange("b");
+        a.response = Some(response("a", 200, "OK", 10));
+        b.response = Some(response("b", 503, "Unavailable", 25));
+
+        let result = compare_exchanges(&a, &b);
+
+        assert_eq!(result.differences.len(), 3);
+        assert_eq!(result.summary.total_differences, 3);
+        assert!(result.summary.status_different);
+        assert!(result.summary.latency_different);
+        let status = result
+            .differences
+            .iter()
+            .find(|item| item.field == "response.status")
+            .unwrap();
+        assert_eq!(status.left.as_deref(), Some("200"));
+        assert_eq!(status.right.as_deref(), Some("503"));
+        let status_text = result
+            .differences
+            .iter()
+            .find(|item| item.field == "response.status_text")
+            .unwrap();
+        assert_eq!(status_text.left.as_deref(), Some("OK"));
+        assert_eq!(status_text.right.as_deref(), Some("Unavailable"));
+        let latency = result
+            .differences
+            .iter()
+            .find(|item| item.field == "response.latency_ms")
+            .unwrap();
+        assert_eq!(latency.left.as_deref(), Some("10"));
+        assert_eq!(latency.right.as_deref(), Some("25"));
+    }
 }
