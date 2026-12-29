@@ -87,7 +87,11 @@ impl WsFrame {
                     "(empty)".to_string()
                 } else if let Ok(text) = std::str::from_utf8(bytes) {
                     if text.len() > max_len {
-                        format!("{}...", &text[..max_len])
+                        let mut end = max_len;
+                        while !text.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        format!("{}...", &text[..end])
                     } else {
                         text.to_string()
                     }
@@ -352,6 +356,23 @@ mod tests {
         };
         assert!(frame2.payload_preview(50).ends_with("..."));
         assert_eq!(frame2.payload_preview(50).len(), 53); // 50 + "..."
+    }
+
+    #[test]
+    fn test_payload_preview_truncates_on_utf8_boundaries() {
+        let mut frame = WsFrame {
+            id: "test".to_string(),
+            request_id: "req".to_string(),
+            direction: WsDirection::ClientToServer,
+            opcode: "text".to_string(),
+            payload: Some(format!("{}é", "a".repeat(79)).into_bytes()),
+            timestamp: chrono::Utc::now(),
+        };
+
+        assert_eq!(frame.payload_preview(80), format!("{}...", "a".repeat(79)));
+
+        frame.payload = Some("éx".as_bytes().to_vec());
+        assert_eq!(frame.payload_preview(1), "...");
     }
 
     #[test]

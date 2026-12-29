@@ -116,13 +116,7 @@ impl InterceptEngine {
             }
         }
         if let Some(ref body) = req.body {
-            let preview = String::from_utf8_lossy(body);
-            let preview = if preview.len() > 200 {
-                format!("{}...", &preview[..200])
-            } else {
-                preview.to_string()
-            };
-            eprintln!("  Body: {preview}");
+            eprintln!("  Body: {}", body_preview(body));
         }
         eprintln!();
         eprintln!("  [f]orward  [d]rop  [m]odify  [q]uit intercepting");
@@ -151,6 +145,19 @@ impl InterceptEngine {
 
         Ok((decision, None))
     }
+}
+
+fn body_preview(body: &[u8]) -> String {
+    let preview = String::from_utf8_lossy(body);
+    if preview.len() <= 200 {
+        return preview.into_owned();
+    }
+
+    let mut end = 200;
+    while !preview.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &preview[..end])
 }
 
 /// Serialize a request to JSON, open it in $EDITOR, parse it back.
@@ -204,6 +211,22 @@ mod tests {
             timestamp: chrono::Utc::now(),
             session: "test".to_string(),
         }
+    }
+
+    #[test]
+    fn test_body_preview_truncates_on_utf8_boundaries() {
+        let body = format!("{}éx", "a".repeat(199));
+        assert_eq!(
+            body_preview(body.as_bytes()),
+            format!("{}...", "a".repeat(199))
+        );
+
+        let mut invalid_utf8 = vec![b'a'; 199];
+        invalid_utf8.extend_from_slice(&[0xff, b'x']);
+        assert_eq!(
+            body_preview(&invalid_utf8),
+            format!("{}...", "a".repeat(199))
+        );
     }
 
     #[test]
