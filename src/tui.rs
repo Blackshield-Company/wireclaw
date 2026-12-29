@@ -824,25 +824,31 @@ impl App {
                 self.detail_scroll = 0;
             }
             KeyCode::Backspace => {
-                if self.search_cursor > 0 {
-                    self.search_query.remove(self.search_cursor - 1);
-                    self.search_cursor -= 1;
+                if let Some((previous, _)) = self.search_query[..self.search_cursor]
+                    .char_indices()
+                    .next_back()
+                {
+                    self.search_query.remove(previous);
+                    self.search_cursor = previous;
                     self.apply_filter();
                 }
             }
             KeyCode::Left => {
-                if self.search_cursor > 0 {
-                    self.search_cursor -= 1;
+                if let Some((previous, _)) = self.search_query[..self.search_cursor]
+                    .char_indices()
+                    .next_back()
+                {
+                    self.search_cursor = previous;
                 }
             }
             KeyCode::Right => {
-                if self.search_cursor < self.search_query.len() {
-                    self.search_cursor += 1;
+                if let Some(c) = self.search_query[self.search_cursor..].chars().next() {
+                    self.search_cursor += c.len_utf8();
                 }
             }
             KeyCode::Char(c) => {
                 self.search_query.insert(self.search_cursor, c);
-                self.search_cursor += 1;
+                self.search_cursor += c.len_utf8();
                 self.apply_filter();
             }
             _ => {}
@@ -1089,6 +1095,22 @@ mod tests {
         let lines = colorize_json_owned(String::from_utf8_lossy(body).to_string());
         assert_eq!(lines.len(), 1);
         assert!(lines[0].to_string().contains("plain text"));
+    }
+
+    #[tokio::test]
+    async fn test_search_input_handles_multibyte_characters() {
+        let pool = SqlitePool::connect_lazy("sqlite::memory:").unwrap();
+        let mut app = App::new(pool, "test".to_string(), std::path::PathBuf::new());
+        app.search_mode = SearchMode::Filtering;
+
+        app.handle_search_input(KeyCode::Char('é'));
+        app.handle_search_input(KeyCode::Char('x'));
+        assert_eq!(app.search_query, "éx");
+
+        app.handle_search_input(KeyCode::Left);
+        app.handle_search_input(KeyCode::Backspace);
+        assert_eq!(app.search_query, "x");
+        assert_eq!(app.search_cursor, 0);
     }
 
     #[test]
