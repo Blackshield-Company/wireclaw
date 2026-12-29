@@ -114,10 +114,20 @@ pub async fn generate_from_session(pool: &SqlitePool, session: &str) -> Result<O
 pub fn generate_from_exchanges(exchanges: &[Exchange], session: &str) -> OpenApiSpec {
     let mut paths: HashMap<String, OpenApiPathItem> = HashMap::new();
     let mut schemas: HashMap<String, serde_json::Value> = HashMap::new();
-    let mut hosts: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut server_urls: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for exchange in exchanges {
-        hosts.insert(exchange.request.host.clone());
+        let server_url = exchange
+            .request
+            .url
+            .parse::<hyper::Uri>()
+            .ok()
+            .and_then(|uri| match (uri.scheme_str(), uri.authority()) {
+                (Some(scheme), Some(authority)) => Some(format!("{scheme}://{authority}")),
+                _ => None,
+            })
+            .unwrap_or_else(|| format!("https://{}", exchange.request.host));
+        server_urls.insert(server_url);
 
         let path = exchange.request.path.clone();
         let method = exchange.request.method.to_lowercase();
@@ -156,11 +166,11 @@ pub fn generate_from_exchanges(exchanges: &[Exchange], session: &str) -> OpenApi
         schemas.insert("InferredResponse".to_string(), schema);
     }
 
-    let server_url = hosts
-        .iter()
-        .next()
-        .map(|h| format!("https://{}", h))
-        .unwrap_or_else(|| "https://api.example.com".to_string());
+    if server_urls.is_empty() {
+        server_urls.insert("https://api.example.com".to_string());
+    }
+    let mut server_urls: Vec<_> = server_urls.into_iter().collect();
+    server_urls.sort();
 
     OpenApiSpec {
         openapi: "3.0.3".to_string(),
@@ -172,10 +182,13 @@ pub fn generate_from_exchanges(exchanges: &[Exchange], session: &str) -> OpenApi
                 session
             ),
         },
-        servers: vec![OpenApiServer {
-            url: server_url,
-            description: "Inferred from captured traffic".to_string(),
-        }],
+        servers: server_urls
+            .into_iter()
+            .map(|url| OpenApiServer {
+                url,
+                description: "Inferred from captured traffic".to_string(),
+            })
+            .collect(),
         paths,
         components: if !schemas.is_empty() {
             Some(OpenApiComponents {
@@ -489,3 +502,44 @@ fn infer_type(types: &[String]) -> String {
 }
 
 use serde_json::json;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exchange(id: &str, url: &str, host: &str) -> Exchange {
+        Exchange {
+            request: crate::models::CapturedRequest {
+                id: id.to_string(),
+                method: "GET".to_string(),
+                url: url.to_string(),
+                path: "/health".to_string(),
+                host: host.to_string(),
+                headers: HashMap::new(),
+                body: None,
+                timestamp: chrono::DateTime::from_timestamp(0, 0).unwrap(),
+                session: "test".to_string(),
+            },
+            response: None,
+        }
+    }
+
+    #[test]
+    fn test_servers_preserve_captured_schemes_and_authorities() {
+        let exchanges = vec![
+            exchange("one", "http://127.0.0.1:8080/health", "127.0.0.1"),
+            exchange("two", "https://api.example.com/health", "api.example.com"),
+        ];
+
+        let spec = generate_from_exchanges(&exchanges, "test");
+        let mut urls: Vec<_> = spec.servers.into_iter().map(|server| server.url).collect();
+        urls.sort();
+        assert_eq!(
+            urls,
+            vec![
+                "http://127.0.0.1:8080".to_string(),
+                "https://api.example.com".to_string()
+            ]
+        );
+    }
+}
