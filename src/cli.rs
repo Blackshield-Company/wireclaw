@@ -210,3 +210,118 @@ pub enum ExportFormat {
     Raw,
     Postman,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_accepts_global_options_after_the_subcommand() {
+        let cli = Cli::try_parse_from([
+            "wireclaw",
+            "capture",
+            "--addr",
+            "127.0.0.1:9000",
+            "--config",
+            "settings.toml",
+            "--log-level",
+            "debug",
+            "--session",
+            "integration",
+            "--verbose",
+            "--intercept",
+            "--intercept-rule",
+            "method=POST",
+            "--dashboard",
+            "--dashboard-addr",
+            "127.0.0.1:9746",
+        ])
+        .unwrap();
+
+        assert_eq!(cli.addr, "127.0.0.1:9000");
+        assert_eq!(cli.config, "settings.toml");
+        assert_eq!(cli.log_level, "debug");
+        match cli.command {
+            Commands::Capture {
+                session,
+                verbose,
+                intercept,
+                intercept_rule,
+                dashboard,
+                dashboard_addr,
+            } => {
+                assert_eq!(session, "integration");
+                assert!(verbose);
+                assert!(intercept);
+                assert_eq!(intercept_rule.as_deref(), Some("method=POST"));
+                assert!(dashboard);
+                assert_eq!(dashboard_addr, "127.0.0.1:9746");
+            }
+            command => panic!("expected capture command, got {command:?}"),
+        }
+    }
+
+    #[test]
+    fn replay_maps_all_mode_and_script_flags() {
+        let cli = Cli::try_parse_from([
+            "wireclaw",
+            "replay",
+            "--id",
+            "request-1",
+            "--session",
+            "recorded",
+            "--count",
+            "3",
+            "--dry-run",
+            "--diff",
+            "--edit",
+            "--filter",
+            "status=200",
+            "--chain",
+            "request-1:",
+            "--pre-script",
+            "before.lua",
+            "--post-script",
+            "after.lua",
+        ])
+        .unwrap();
+
+        match cli.command {
+            Commands::Replay {
+                id,
+                session,
+                count,
+                dry_run,
+                diff,
+                edit,
+                filter,
+                chain,
+                pre_script,
+                post_script,
+            } => {
+                assert_eq!(id.as_deref(), Some("request-1"));
+                assert_eq!(session, "recorded");
+                assert_eq!(count, 3);
+                assert!(dry_run);
+                assert!(diff);
+                assert!(edit);
+                assert_eq!(filter.as_deref(), Some("status=200"));
+                assert_eq!(chain.as_deref(), Some("request-1:"));
+                assert_eq!(pre_script.as_deref(), Some("before.lua"));
+                assert_eq!(post_script.as_deref(), Some("after.lua"));
+            }
+            command => panic!("expected replay command, got {command:?}"),
+        }
+    }
+
+    #[test]
+    fn export_rejects_an_unknown_format() {
+        let error = Cli::try_parse_from(["wireclaw", "export", "--format", "yaml"]).unwrap_err();
+        let message = error.to_string();
+
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+        assert!(message.contains("invalid value 'yaml'"));
+        assert!(message.contains("har"));
+        assert!(message.contains("postman"));
+    }
+}
