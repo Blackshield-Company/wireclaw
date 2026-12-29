@@ -546,21 +546,24 @@ fn parse_filter_expr(expr: &str) -> Result<crate::models::Filter> {
 /// Serialize a request to JSON, open it in $EDITOR, parse it back.
 async fn edit_request_in_editor(req: &CapturedRequest) -> Result<CapturedRequest> {
     let editor = std::env::var("EDITOR").unwrap_or_else(|_| "nano".to_string());
+    edit_request_with_editor(req, std::path::Path::new(&editor)).await
+}
 
+async fn edit_request_with_editor(
+    req: &CapturedRequest,
+    editor: &std::path::Path,
+) -> Result<CapturedRequest> {
     let json = serde_json::to_string_pretty(req).context("serializing request to JSON")?;
 
     let mut tmp = tempfile::NamedTempFile::with_suffix(".json")?;
     std::io::Write::write_all(&mut tmp, json.as_bytes())?;
-    let path = tmp.path().to_path_buf();
+    let path = tmp.into_temp_path();
 
-    // Need to close the file so the editor can open it
-    drop(tmp);
-
-    let status = tokio::process::Command::new(&editor)
+    let status = tokio::process::Command::new(editor)
         .arg(&path)
         .status()
         .await
-        .with_context(|| format!("failed to spawn editor: {editor}"))?;
+        .with_context(|| format!("failed to spawn editor: {}", editor.display()))?;
 
     if !status.success() {
         anyhow::bail!("editor exited with non-zero status");
@@ -724,5 +727,25 @@ mod tests {
         let modified = json.replace("\"POST\"", "\"PUT\"");
         let deserialized2: CapturedRequest = serde_json::from_str(&modified).unwrap();
         assert_eq!(deserialized2.method, "PUT");
+    }
+
+    #[tokio::test]
+    async fn test_edit_request_preserves_file_for_editor() {
+        let req = CapturedRequest {
+            id: "test-id".to_string(),
+            method: "POST".to_string(),
+            url: "https://api.example.com/users".to_string(),
+            path: "/users".to_string(),
+            host: "api.example.com".to_string(),
+            headers: HashMap::new(),
+            body: Some(br#"{"name":"Alice"}"#.to_vec()),
+            timestamp: chrono::DateTime::from_timestamp(0, 0).unwrap(),
+            session: "default".to_string(),
+        };
+
+        let editor = std::env::current_exe().unwrap();
+        let edited = edit_request_with_editor(&req, &editor).await.unwrap();
+        assert_eq!(edited.id, req.id);
+        assert_eq!(edited.body, req.body);
     }
 }
